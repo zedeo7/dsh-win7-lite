@@ -1,0 +1,10 @@
+# Python bytecode and local test output
+__pycache__/
+*.py[cod]
+selftest-output.txt
+
+# Editor and build intermediates
+.vs/
+*.user
+bin/
+obj/
