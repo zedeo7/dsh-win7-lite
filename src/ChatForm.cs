@@ -35,14 +35,18 @@ namespace DshNativeClient
         private Label lblSession;
         private Label lblInputHint;
         private Label lblFooter;
+        private LinkLabel lnkAutoDetect;
         private LinkLabel lnkPinggyHelp;
         private ChatView chatView;
         private System.Windows.Forms.Timer footerTimer;
+        private System.Windows.Forms.Timer discoveryTimer;
         private string sessionId;
         private bool busy;
         private bool probing;
+        private bool discovering;
         private readonly bool previewMode;
         private HealthInfo lastHealth;
+        private RelayAnnouncement lastAnnouncement;
 
         public ChatForm(string server, string token)
             : this(server, token, false)
@@ -65,6 +69,8 @@ namespace DshNativeClient
 
             footerTimer = new System.Windows.Forms.Timer();
             footerTimer.Interval = 3500;
+            discoveryTimer = new System.Windows.Forms.Timer();
+            discoveryTimer.Interval = 7000;
 
             TableLayoutPanel root = new TableLayoutPanel();
             root.Dock = DockStyle.Fill;
@@ -93,7 +99,7 @@ namespace DshNativeClient
                 SetConnectionState(
                     ConnectionState.Unconfigured,
                     "待配置",
-                    "粘贴主机提供的 Pinggy HTTPS 地址和访问令牌。");
+                    "正在自动检测 Pinggy 地址；也可手动粘贴地址和访问令牌。");
             }
             else
             {
@@ -217,17 +223,40 @@ namespace DshNativeClient
             connectionCard.Controls.Add(txtServer);
             NativeText.SetCueBanner(txtServer, "https://xxxx.run.pinggy-free.link");
 
+            FlowLayoutPanel linkRow = new FlowLayoutPanel();
+            linkRow.FlowDirection = FlowDirection.LeftToRight;
+            linkRow.WrapContents = false;
+            linkRow.AutoSize = false;
+            linkRow.BackColor = Theme.Field;
+            linkRow.Location = new Point(13, 134);
+            linkRow.Size = new Size(246, 24);
+            linkRow.Margin = new Padding(0);
+            linkRow.Padding = new Padding(0);
+            connectionCard.Controls.Add(linkRow);
+
+            lnkAutoDetect = new LinkLabel();
+            lnkAutoDetect.AutoSize = true;
+            lnkAutoDetect.Text = "检测新地址";
+            lnkAutoDetect.Font = new Font(Font.FontFamily, 8.25F, FontStyle.Regular);
+            lnkAutoDetect.LinkColor = Theme.Accent;
+            lnkAutoDetect.VisitedLinkColor = Theme.Accent;
+            lnkAutoDetect.ActiveLinkColor = Theme.AccentDark;
+            lnkAutoDetect.LinkBehavior = LinkBehavior.HoverUnderline;
+            lnkAutoDetect.BackColor = Theme.Field;
+            lnkAutoDetect.Margin = new Padding(3, 1, 0, 0);
+            linkRow.Controls.Add(lnkAutoDetect);
+
             lnkPinggyHelp = new LinkLabel();
             lnkPinggyHelp.AutoSize = true;
-            lnkPinggyHelp.Text = "如何更新 Pinggy 地址？";
+            lnkPinggyHelp.Text = "如何自动更新？";
             lnkPinggyHelp.Font = new Font(Font.FontFamily, 8.25F, FontStyle.Regular);
             lnkPinggyHelp.LinkColor = Theme.Accent;
             lnkPinggyHelp.VisitedLinkColor = Theme.Accent;
             lnkPinggyHelp.ActiveLinkColor = Theme.AccentDark;
             lnkPinggyHelp.LinkBehavior = LinkBehavior.HoverUnderline;
             lnkPinggyHelp.BackColor = Theme.Field;
-            lnkPinggyHelp.Location = new Point(16, 137);
-            connectionCard.Controls.Add(lnkPinggyHelp);
+            lnkPinggyHelp.Margin = new Padding(10, 1, 0, 0);
+            linkRow.Controls.Add(lnkPinggyHelp);
 
             Label tokenLabel = new Label();
             tokenLabel.AutoSize = true;
@@ -317,7 +346,7 @@ namespace DshNativeClient
 
             Label tips = new Label();
             tips.AutoSize = false;
-            tips.Text = "•  请求失败时会保留输入草稿。\n•  收到 502 通常表示 Pinggy 地址已更新。\n•  公网连接必须使用 https://。\n•  令牌仅通过 DPAPI 保存在本机。";
+            tips.Text = "•  失败时会保留输入草稿。\n•  502 时会自动检测并填入新 Pinggy 地址。\n•  公网连接必须使用 https://。\n•  令牌仅通过 DPAPI 保存在本机。";
             tips.Font = new Font(Font.FontFamily, 8.25F, FontStyle.Regular);
             tips.ForeColor = Theme.Muted;
             tips.BackColor = Theme.White;
@@ -392,7 +421,7 @@ namespace DshNativeClient
 
             Label subtitle = new Label();
             subtitle.AutoSize = true;
-            subtitle.Text = "Pinggy 公网隧道  ·  原生 Win7 客户端";
+            subtitle.Text = "Pinggy 公网隧道  ·  自动同步新地址";
             subtitle.Font = new Font(Font.FontFamily, 8.75F, FontStyle.Regular);
             subtitle.ForeColor = Theme.Muted;
             subtitle.BackColor = Theme.Canvas;
@@ -506,6 +535,7 @@ namespace DshNativeClient
             btnNew.Click += delegate { StartNewSession(); };
             btnSend.Click += delegate { StartSend(); };
             btnCopy.Click += delegate { CopyConversation(); };
+            lnkAutoDetect.LinkClicked += delegate { CheckForNewAddress(true); };
             lnkPinggyHelp.LinkClicked += delegate { ShowPinggyHelp(); };
             lblInputHint.Click += delegate { txtInput.Focus(); };
             txtInput.TextChanged += delegate
@@ -531,10 +561,18 @@ namespace DshNativeClient
                 lblFooter.Text = DefaultFooter;
                 lblFooter.ForeColor = Theme.Muted;
             };
+            discoveryTimer.Tick += delegate
+            {
+                discoveryTimer.Stop();
+                discoveryTimer.Interval = 180000;
+                discoveryTimer.Start();
+                CheckForNewAddress(false);
+            };
 
             FormClosing += delegate
             {
                 footerTimer.Stop();
+                discoveryTimer.Stop();
                 if (!previewMode)
                 {
                     ConfigStore.Save(txtServer.Text.Trim(), txtToken.Text.Trim());
@@ -544,11 +582,14 @@ namespace DshNativeClient
             Shown += delegate
             {
                 txtInput.Focus();
-                if (!previewMode &&
-                    txtServer.Text.Trim().Length > 0 &&
-                    txtToken.Text.Trim().Length > 0)
+                if (!previewMode)
                 {
-                    BeginInvoke(new Action(delegate { TestConnection(false); }));
+                    discoveryTimer.Start();
+                    if (txtServer.Text.Trim().Length > 0 &&
+                        txtToken.Text.Trim().Length > 0)
+                    {
+                        BeginInvoke(new Action(delegate { TestConnection(false); }));
+                    }
                 }
             };
         }
@@ -607,13 +648,13 @@ namespace DshNativeClient
             chatView.AddMessage(
                 BubbleKind.Assistant,
                 Ui.Clock("DSH"),
-                "可以，建议用三步：先下载新版压缩包，再核对 SHA-256，最后解压并运行 DshNativeClient.exe。\n\n如果隧道地址发生变化，只需修改左侧的“服务器 URL”并重新测试连接，令牌和草稿都会保留。");
+                "可以，建议用三步：先下载新版压缩包，再核对 SHA-256，最后解压并运行 DshNativeClient.exe。\n\n如果隧道地址发生变化，客户端会自动检测并填入新的 Pinggy 地址，然后自动测试连接；令牌和草稿都会保留。");
             chatView.AddMessage(
                 BubbleKind.Info,
                 Ui.Clock("提示"),
-                "收到 HTTP 502 通常表示 Pinggy 免费地址已更新，不代表聊天记录或配置丢失。");
+                "收到 HTTP 502 时，客户端会立即检测签名地址公告并尝试自动恢复，聊天记录和配置不会丢失。");
 
-            txtInput.Text = "那我把新的 Pinggy 地址填进去，点“测试连接”就行吗？";
+            txtInput.Text = "新的 Pinggy 地址会自动出现并测试好吗？";
             txtInput.SelectionStart = txtInput.TextLength;
             UpdateInputHint();
             UpdateControls();
@@ -684,6 +725,7 @@ namespace DshNativeClient
             btnSave.Enabled = !locked;
             btnNew.Enabled = !locked;
             txtInput.Enabled = !locked;
+            lnkAutoDetect.Enabled = !locked;
             btnSend.Enabled = !locked && txtInput.Text.Trim().Length > 0;
             btnCopy.Enabled = !busy && chatView != null && chatView.MessageCount > 0;
         }
@@ -694,6 +736,110 @@ namespace DshNativeClient
             lblFooter.Text = message;
             lblFooter.ForeColor = Theme.AccentDark;
             footerTimer.Start();
+        }
+
+        private static bool SameUrl(string left, string right)
+        {
+            string a = (left ?? "").Trim().TrimEnd('/');
+            string b = (right ?? "").Trim().TrimEnd('/');
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private bool ShouldAutoCheckAddress()
+        {
+            string current = txtServer.Text.Trim();
+            return current.Length == 0 || DiscoveryClient.IsPinggyUrl(current);
+        }
+
+        private void CheckForNewAddress(bool userInitiated)
+        {
+            if (previewMode) return;
+            if (discovering)
+            {
+                if (userInitiated) ShowFooterMessage("正在检测新地址，请稍候…");
+                return;
+            }
+            if (busy || probing)
+            {
+                if (userInitiated) ShowFooterMessage("当前有请求进行中，请稍后再检测新地址");
+                return;
+            }
+            if (!userInitiated && !ShouldAutoCheckAddress()) return;
+
+            discovering = true;
+            string serverAtStart = txtServer.Text.Trim();
+            if (userInitiated) ShowFooterMessage("正在检测签名地址公告…");
+
+            Thread worker = new Thread(delegate()
+            {
+                RelayAnnouncement announcement = null;
+                ClientException failure = null;
+                try
+                {
+                    announcement = DiscoveryClient.Fetch();
+                }
+                catch (Exception error)
+                {
+                    failure = ProtocolClient.TranslateException(error);
+                }
+
+                OnUi(delegate
+                {
+                    if (IsDisposed) return;
+                    discovering = false;
+                    if (failure != null)
+                    {
+                        if (userInitiated)
+                        {
+                            ShowErrorDialog("自动检测新地址失败", failure.Message);
+                        }
+                        return;
+                    }
+
+                    lastAnnouncement = announcement;
+                    string current = txtServer.Text.Trim();
+                    if (!userInitiated && !SameUrl(serverAtStart, current))
+                    {
+                        // The user typed an address while the lookup was running.
+                        return;
+                    }
+                    if (SameUrl(current, announcement.Url))
+                    {
+                        if (userInitiated) ShowFooterMessage("当前 Pinggy 地址已是最新公告");
+                        return;
+                    }
+                    if (busy || probing)
+                    {
+                        if (userInitiated)
+                        {
+                            ShowFooterMessage("已检测到新地址，但当前有请求进行中；请稍后再试");
+                        }
+                        return;
+                    }
+
+                    txtServer.Text = announcement.Url;
+                    lastHealth = null;
+                    if (txtToken.Text.Trim().Length > 0)
+                    {
+                        SetConnectionState(
+                            ConnectionState.Untested,
+                            "发现新地址",
+                            "已自动填入新的 Pinggy 地址，正在验证连接…");
+                        ShowFooterMessage("已自动检测并填入新地址");
+                        TestConnection(false, true);
+                    }
+                    else
+                    {
+                        SetConnectionState(
+                            ConnectionState.Untested,
+                            "发现新地址",
+                            "已自动填入新的 Pinggy 地址，请填写访问令牌并测试连接。");
+                        ShowFooterMessage("已自动填入新的 Pinggy 地址");
+                    }
+                });
+            });
+            worker.IsBackground = true;
+            worker.Start();
         }
 
         private static string FirstLine(string message)
@@ -735,7 +881,7 @@ namespace DshNativeClient
             ShowFooterMessage("配置已保存到本机");
         }
 
-        private void TestConnection(bool showDialog)
+        private void TestConnection(bool showDialog, bool fromDiscovery = false)
         {
             if (busy || probing) return;
             string server = txtServer.Text.Trim();
@@ -789,15 +935,21 @@ namespace DshNativeClient
                         lastHealth = null;
                         SetConnectionState(ConnectionState.Failed, "连接失败", FirstLine(failure.Message));
                         if (showDialog) ShowErrorDialog("连接失败", failure.Message);
+                        if (!fromDiscovery &&
+                            (failure.Kind == FailureKind.Tunnel || failure.Kind == FailureKind.Network))
+                        {
+                            CheckForNewAddress(false);
+                        }
                     }
                     else
                     {
                         lastHealth = health;
+                        ConfigStore.Save(normalized, token);
                         SetConnectionState(
                             ConnectionState.Connected,
                             "已连接  ·  " + health.LatencyMs + " ms",
                             "模型 " + health.Model + "\nHTTPS 地址有效，可发送消息。");
-                        ShowFooterMessage("连接测试成功");
+                        ShowFooterMessage(fromDiscovery ? "已自动更新 Pinggy 地址并通过验证" : "连接测试成功");
                     }
                 });
             });
@@ -1021,6 +1173,10 @@ namespace DshNativeClient
                         }
                         UpdateInputHint();
                         txtInput.Focus();
+                        if (failure.Kind == FailureKind.Tunnel || failure.Kind == FailureKind.Network)
+                        {
+                            CheckForNewAddress(false);
+                        }
                     }
                 });
             });
@@ -1062,13 +1218,24 @@ namespace DshNativeClient
         {
             string text =
                 "Pinggy 免费隧道是临时 HTTPS 入口，地址大约每 60 分钟到期或可能中途更新。\n\n" +
-                "更新步骤：\n" +
-                "1. 在主机上重新开启 Pinggy 隧道，复制新的 HTTPS 地址。\n" +
-                "2. 把地址粘贴到左侧“服务器 URL”。令牌通常保持不变。\n" +
+                "自动检测如何工作：\n" +
+                "• 客户端会读取一份由主机私钥签名的当前地址公告。\n" +
+                "• 签名和有效期验证通过后，新地址会自动填入“服务器 URL”。\n" +
+                "• 如果令牌已在窗口中，客户端还会自动测试连接并在成功后保存配置。\n" +
+                "• 公告被篡改、过期或不是 Pinggy HTTPS 地址时，会被拒绝，不会自动填入。\n\n" +
+                "如果自动检测不可用，也可以手动更新：\n" +
+                "1. 从主机获取当前 Pinggy HTTPS 地址。\n" +
+                "2. 粘贴到左侧“服务器 URL”，令牌通常保持不变。\n" +
                 "3. 点击“测试连接”，显示“已连接”后再发送消息。\n\n" +
-                "如果聊天时收到 HTTP 502，通常只需要更新地址；刚才输入的草稿会自动保留，不会丢失。\n\n" +
+                "聊天收到 HTTP 502 时，客户端会立即检测新地址；草稿会自动保留。\n\n" +
                 "本机调试地址：http://127.0.0.1:8766\n" +
                 "只有本机回环地址允许使用 http://，公网地址必须是 https://。";
+            if (lastAnnouncement != null)
+            {
+                text += "\n\n最近一次已验证公告：\n" +
+                    lastAnnouncement.Url + "\n" +
+                    "签发时间（UTC）：" + lastAnnouncement.IssuedUtc.ToString("yyyy-MM-dd HH:mm") + "Z";
+            }
             MessageBox.Show(this, text, "更新 Pinggy 地址", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 

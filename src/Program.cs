@@ -9,7 +9,7 @@ namespace DshNativeClient
     internal static class AppInfo
     {
         public const string Name = "DSH Win7 Lite";
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
     }
 
     internal static class Program
@@ -53,7 +53,7 @@ namespace DshNativeClient
                 // A windowed process can start without a console; diagnostics are best effort.
             }
 
-            // TLS 1.2 is required for the public HTTPS bridges used by v0.2.0.
+            // TLS 1.2 is required for the public HTTPS bridges and discovery feeds.
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
             ServicePointManager.Expect100Continue = false;
 
@@ -61,6 +61,8 @@ namespace DshNativeClient
             string token = null;
             string selfTestOutput = null;
             string previewOutput = null;
+            string discoveryUrl = null;
+            bool discoverOnly = false;
             bool healthCheck = false;
             string message = "请只回复：WIN32_OK";
             for (int i = 0; i < args.Length; i++)
@@ -69,8 +71,44 @@ namespace DshNativeClient
                 else if (args[i] == "--token" && i + 1 < args.Length) token = args[++i];
                 else if (args[i] == "--selftest" && i + 1 < args.Length) selfTestOutput = args[++i];
                 else if (args[i] == "--preview" && i + 1 < args.Length) previewOutput = args[++i];
+                else if (args[i] == "--discovery-url" && i + 1 < args.Length) discoveryUrl = args[++i];
+                else if (args[i] == "--discover") discoverOnly = true;
                 else if (args[i] == "--check") healthCheck = true;
                 else if (args[i] == "--message" && i + 1 < args.Length) message = args[++i];
+            }
+
+            if (!string.IsNullOrEmpty(discoveryUrl))
+            {
+                try
+                {
+                    DiscoveryClient.SetManifestUrl(discoveryUrl);
+                }
+                catch (Exception error)
+                {
+                    ClientException friendly = ProtocolClient.TranslateException(error);
+                    Console.Error.WriteLine("DSH native discovery config failed: " + friendly.Message);
+                    return 1;
+                }
+            }
+
+            if (discoverOnly)
+            {
+                try
+                {
+                    RelayAnnouncement announcement = DiscoveryClient.Fetch();
+                    Console.WriteLine(
+                        "DSH native discovery OK  url={0}  issuedAt={1:yyyy-MM-ddTHH:mm:ssZ}  expiresAt={2:yyyy-MM-ddTHH:mm:ssZ}",
+                        announcement.Url,
+                        announcement.IssuedUtc,
+                        announcement.ExpiresUtc);
+                    return 0;
+                }
+                catch (Exception error)
+                {
+                    ClientException friendly = ProtocolClient.TranslateException(error);
+                    Console.Error.WriteLine("DSH native discovery failed: " + friendly.Message);
+                    return 1;
+                }
             }
 
             if (!string.IsNullOrEmpty(previewOutput))
